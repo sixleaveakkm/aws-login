@@ -34,7 +34,7 @@ This script is aiming for these people to configure and login cli with mfa, and 
 ##  How To Install
 If you have `Golang` installed, you can simply do
 ```bash
-go install github.com/sixleaveakkm/aws-login.git
+go install github.com/sixleaveakkm/aws-login@latest
 ```
 
 
