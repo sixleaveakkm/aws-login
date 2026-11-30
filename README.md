@@ -50,14 +50,25 @@ If you are using `zsh-completions`,
 use `aws-login config mfa` or `aws-login config role` to config profile  
 
 2. Login
-`aws-login --profile <your-profile-name> YOUCOD`
+`aws-login --profile <your-profile-name>`, then enter the 6 digit mfa code at the prompt
  
 3. Done
+
+### Print the session as JSON
+`aws-login --profile <your-profile-name> --json`
+
+With `--json`, nothing is written to the aws `credentials` or `config` file. The session is printed to stdout in the same shape as `aws sts assume-role` (role profile) or `aws sts get-session-token` (mfa profile), so it can be piped to tools that read that output. The mfa code prompt goes to stderr.
+
+```bash
+aws-login -p my-role --json | jq -r .Credentials.AccessKeyId
+```
+
+`--json` cannot be used together with `--default`.
 
 4. Extra (`aws-export`)
 ### zsh
 Add following code into your `.zshrc` file  
-After execute `aws-login -p test 123456`,  
+After execute `aws-login -p test`,  
 use `aws-export test` to export the profile.
   
 ```zsh

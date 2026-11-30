@@ -3,26 +3,32 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
 	a "github.com/logrusorgru/aurora"
 )
 
-// promptSixDigitCode, prompt user to enter six digit code and return the code with enter
+var stdin io.Reader = os.Stdin
+
+// promptSixDigitCode, prompt user on w to enter six digit code and return the code with enter
 // If input if incorrect, prompt to re-enter
-func promptSixDigitCode() string {
-	reader := bufio.NewReader(os.Stdin)
-	fmt.Print(a.Bold(a.BrightCyan("MFA code: ")))
+func promptSixDigitCode(w io.Writer) (string, error) {
+	reader := bufio.NewReader(stdin)
+	fmt.Fprint(w, a.Bold(a.BrightCyan("MFA code: ")))
 
 	for {
-		text, _ := reader.ReadString('\n')
-		text = strings.Replace(text, "\n", "", -1)
+		text, err := reader.ReadString('\n')
+		text = strings.TrimSpace(text)
 		if isSixDigit(text) {
-			return text
+			return text, nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("no mfa code entered: %w", err)
 		}
 
-		fmt.Printf("%s, %s",
+		fmt.Fprintf(w, "%s, %s",
 			a.Bold(a.BrightRed("x Invalid Input")),
 			a.Bold(a.BrightCyan("MFA code: ")),
 		)

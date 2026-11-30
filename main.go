@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"regexp"
@@ -10,7 +11,7 @@ import (
 	"gopkg.in/ini.v1"
 )
 
-const Version = "0.6"
+const Version = "0.7"
 
 const (
 	Duration           = "duration"
@@ -22,6 +23,7 @@ const (
 	SourceProfile      = "source-profile"
 	RoleArn            = "role-arn"
 	NoMFA              = "no-mfa"
+	JSON               = "json"
 	// DefaultDurationSeconds 12 hours
 	DefaultDurationSeconds = 43200
 )
@@ -61,6 +63,10 @@ func executor(args []string) {
 				Usage:   "profile set as default",
 				Value:   false,
 			},
+			&cli.BoolFlag{
+				Name:  JSON,
+				Usage: "print the session as json (same shape as 'aws sts assume-role') to stdout instead of writing to the credentials file",
+			},
 		},
 		Action:       loginAction,
 		BashComplete: loginBashComplete,
@@ -94,17 +100,32 @@ func isSixDigit(code string) bool {
 	return reg.MatchString(code)
 }
 
+// messageOut is where prompts and notices go.
+// With --json, stdout carries only the json, so they go to stderr.
+func messageOut(c *cli.Context) io.Writer {
+	if c.Bool(JSON) {
+		return os.Stderr
+	}
+	return stdout
+}
+
 // login process the input, and handler to mfa's or role's login function
 // the input profile is checked previously
 func loginAction(c *cli.Context) error {
+	setToDefault := c.Bool("default")
+	asJSON := c.Bool(JSON)
+	if asJSON && setToDefault {
+		return fmt.Errorf("--%s writes nothing to aws files, it cannot be used with --default", JSON)
+	}
+
+	if c.Args().Present() {
+		return fmt.Errorf("unexpected argument %q, the mfa code is entered at the prompt", c.Args().First())
+	}
+
 	profile := getProfile(c)
-	code := c.Args().Get(0)
-	if !isSixDigit(code) {
-		if code == "" {
-			code = promptSixDigitCode()
-		} else {
-			return fmt.Errorf("input code must be 6 digit, got '%s'", code)
-		}
+	code, err := promptSixDigitCode(messageOut(c))
+	if err != nil {
+		return err
 	}
 
 	config := NewConfig(awsFoldPath)
@@ -116,10 +137,9 @@ func loginAction(c *cli.Context) error {
 	var confData ConfigData
 	_ = confSection.MapTo(&confData)
 
-	setToDefault := c.Bool("default")
 	if confData.SourceProfile != "" {
-		return loginForRole(config, profile, code, setToDefault)
+		return loginForRole(config, profile, code, setToDefault, asJSON)
 	} else {
-		return loginForMFA(config, profile, code, setToDefault)
+		return loginForMFA(config, profile, code, setToDefault, asJSON)
 	}
 }

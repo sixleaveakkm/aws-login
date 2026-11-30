@@ -15,6 +15,7 @@ const (
 	TextShowHelp       = "display help document"
 	TextShowVersion    = "show version"
 	TextSetToDefault   = "set current profile to default"
+	TextJSON           = "print session as json to stdout instead of writing credentials file"
 
 	TextConfigMFA  = "generate config using mfa"
 	TextConfigRole = "generate config for role using mfa"
@@ -70,6 +71,7 @@ func loginBashComplete(c *cli.Context) {
 	if last == "" {
 		printWithExplain("config", TextGenerateConfig)
 		printWithExplain("--profile", TextProfile)
+		printWithExplain("--json", TextJSON)
 		printWithExplain("--help", TextShowHelp)
 		printWithExplain("--version", TextShowVersion)
 		return
@@ -102,6 +104,13 @@ func loginBashComplete(c *cli.Context) {
 			printWithExplain("default", TextSetToDefault)
 		} else {
 			printWithExplain("-d", TextSetToDefault)
+		}
+	}
+	if !flagSet.Contains(JSON) {
+		if last == "--" {
+			printWithExplain(JSON, TextJSON)
+		} else if last != "-" {
+			printWithExplain("--json", TextJSON)
 		}
 	}
 }

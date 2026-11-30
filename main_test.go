@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/assert"
@@ -52,7 +55,8 @@ func TestMFALogin(t *testing.T) {
 	}, nil)
 	aws = m
 
-	args := []string{"aws-login", "-p", "dummy", "-d", "123456"}
+	stdin = strings.NewReader("123456\n")
+	args := []string{"aws-login", "-p", "dummy", "-d"}
 	executor(args)
 	outConfig := NewConfig(filepath.Join(debugAwsFolderPath, "output"))
 	assert.Equal(t, "MFA_KEY_ID",
@@ -88,7 +92,8 @@ func TestRoleLogin(t *testing.T) {
 	}, nil)
 	aws = m
 
-	args := []string{"aws-login", "-p", "user-role-2", "-d", "123456"}
+	stdin = strings.NewReader("123456\n")
+	args := []string{"aws-login", "-p", "user-role-2", "-d"}
 	executor(args)
 	outConfig := NewConfig(filepath.Join(debugAwsFolderPath, "output"))
 	assert.Equal(t, "MFA_KEY_ID",
@@ -151,4 +156,110 @@ func Test_isSixDigit(t *testing.T) {
 			}
 		})
 	}
+}
+
+// useTempAWSFolder points the aws folder to a temp folder holding a mfa profile and a role profile
+func useTempAWSFolder(t *testing.T) string {
+	dir := t.TempDir()
+	conf := `[profile json-mfa]
+mfa_serial = arn:mfa
+duration = 43200
+
+[profile json-role]
+mfa_serial = arn:mfa
+duration = 3600
+c_source_profile = json-mfa
+c_role_arn = arn:aws:iam::123456789012:role/dummy
+`
+	cred := `[json-mfa_no_mfa]
+aws_access_key_id = ORIGIN_KEY_ID
+aws_secret_access_key = ORIGIN_SECRET
+
+[json-mfa]
+aws_access_key_id = SESSION_KEY_ID
+aws_secret_access_key = SESSION_SECRET
+aws_session_token = SESSION_TOKEN
+`
+	assert.NoError(t, os.WriteFile(filepath.Join(dir, configFile_), []byte(conf), 0600))
+	assert.NoError(t, os.WriteFile(filepath.Join(dir, credentialsFile_), []byte(cred), 0600))
+
+	oldPath, oldDebugging, oldOut := awsFoldPath, debugging, stdout
+	awsFoldPath, debugging = dir, false
+	stdin = strings.NewReader("123456\n")
+	t.Cleanup(func() {
+		awsFoldPath, debugging, stdout = oldPath, oldDebugging, oldOut
+	})
+	return dir
+}
+
+func TestRoleLoginJSON(t *testing.T) {
+	dir := useTempAWSFolder(t)
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	m := NewMockAWS(ctrl)
+	m.EXPECT().GetAssumeRoleSession(gomock.Any()).Return(&SessionCredential{
+		AccessKey:    "ROLE_KEY_ID",
+		SecretKey:    "ROLE_SECRET",
+		SessionToken: "ROLE_SESSION_TOKEN",
+		Expiration:   time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC),
+		AssumedRoleUser: &AssumedRoleUser{
+			AssumedRoleId: "AROAEXAMPLE:cli",
+			Arn:           "arn:aws:sts::123456789012:assumed-role/dummy/cli",
+		},
+	}, nil)
+	aws = m
+
+	var buf bytes.Buffer
+	stdout = &buf
+	credBefore, _ := os.ReadFile(filepath.Join(dir, credentialsFile_))
+
+	executor([]string{"aws-login", "-p", "json-role", "--json"})
+
+	assert.JSONEq(t, `{
+		"Credentials": {
+			"AccessKeyId": "ROLE_KEY_ID",
+			"SecretAccessKey": "ROLE_SECRET",
+			"SessionToken": "ROLE_SESSION_TOKEN",
+			"Expiration": "2026-11-30T12:00:00Z"
+		},
+		"AssumedRoleUser": {
+			"AssumedRoleId": "AROAEXAMPLE:cli",
+			"Arn": "arn:aws:sts::123456789012:assumed-role/dummy/cli"
+		}
+	}`, buf.String())
+
+	credAfter, _ := os.ReadFile(filepath.Join(dir, credentialsFile_))
+	assert.Equal(t, string(credBefore), string(credAfter))
+}
+
+func TestMFALoginJSON(t *testing.T) {
+	dir := useTempAWSFolder(t)
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	m := NewMockAWS(ctrl)
+	m.EXPECT().GetMFASession(gomock.Any()).Return(&SessionCredential{
+		AccessKey:    "MFA_KEY_ID",
+		SecretKey:    "MFA_SECRET",
+		SessionToken: "MFA_SESSION_TOKEN",
+		Expiration:   time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC),
+	}, nil)
+	aws = m
+
+	var buf bytes.Buffer
+	stdout = &buf
+	credBefore, _ := os.ReadFile(filepath.Join(dir, credentialsFile_))
+
+	executor([]string{"aws-login", "-p", "json-mfa", "--json"})
+
+	assert.JSONEq(t, `{
+		"Credentials": {
+			"AccessKeyId": "MFA_KEY_ID",
+			"SecretAccessKey": "MFA_SECRET",
+			"SessionToken": "MFA_SESSION_TOKEN",
+			"Expiration": "2026-11-30T12:00:00Z"
+		}
+	}`, buf.String())
+
+	credAfter, _ := os.ReadFile(filepath.Join(dir, credentialsFile_))
+	assert.Equal(t, string(credBefore), string(credAfter))
 }

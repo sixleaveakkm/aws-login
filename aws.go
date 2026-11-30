@@ -84,6 +84,7 @@ func (s AWSImpl) GetMFASession(input *GetMFASessionInput) (*SessionCredential, e
 		AccessKey:    *output.Credentials.AccessKeyId,
 		SecretKey:    *output.Credentials.SecretAccessKey,
 		SessionToken: *output.Credentials.SessionToken,
+		Expiration:   aws_.TimeValue(output.Credentials.Expiration),
 	}, nil
 }
 
@@ -106,9 +107,17 @@ func (s AWSImpl) GetAssumeRoleSession(input *GetAssumeRoleRoleInput) (*SessionCr
 	if err != nil {
 		return nil, err
 	}
-	return &SessionCredential{
+	cred := &SessionCredential{
 		AccessKey:    *output.Credentials.AccessKeyId,
 		SecretKey:    *output.Credentials.SecretAccessKey,
 		SessionToken: *output.Credentials.SessionToken,
-	}, nil
+		Expiration:   aws_.TimeValue(output.Credentials.Expiration),
+	}
+	if u := output.AssumedRoleUser; u != nil {
+		cred.AssumedRoleUser = &AssumedRoleUser{
+			AssumedRoleId: aws_.StringValue(u.AssumedRoleId),
+			Arn:           aws_.StringValue(u.Arn),
+		}
+	}
+	return cred, nil
 }
