@@ -70,7 +70,7 @@ func executor(args []string) {
 			},
 			&cli.StringFlag{
 				Name:  Policy,
-				Usage: "session policy json to restrict the assumed role session, a file path or \"-\" to read from stdin (role profile only)",
+				Usage: "session policy json to restrict the assumed role session, a file path or \"-\" to read from stdin. The session is printed as json (same shape as 'aws sts assume-role') to stdout instead of writing to the credentials file (role profile only)",
 			},
 			&cli.StringFlag{
 				Name:  SessionName,
@@ -110,7 +110,7 @@ func isSixDigit(code string) bool {
 	return reg.MatchString(code)
 }
 
-// openTTY opens the terminal to prompt on while stdin carries the policy.
+// openTTY opens the terminal to prompt on, so the prompt stays visible however the output is redirected.
 var openTTY = func() (io.ReadWriteCloser, error) {
 	return os.OpenFile("/dev/tty", os.O_RDWR, 0)
 }
@@ -142,7 +142,24 @@ func loginAction(c *cli.Context) error {
 		return fmt.Errorf("unexpected argument %q, the mfa code is entered at the prompt", c.Args().First())
 	}
 
-	profile := getProfile(c)
+	setToDefault := c.Bool("default")
+	if c.IsSet(Policy) && setToDefault {
+		return fmt.Errorf("--%s writes nothing to aws files, it cannot be used with --default", Policy)
+	}
+
+	// With --policy, stdout carries only the json, so prompts and notices go to the terminal.
+	out := io.Writer(os.Stdout)
+	var tty io.ReadWriteCloser
+	var ttyErr error
+	if c.IsSet(Policy) {
+		out = os.Stderr
+		if tty, ttyErr = openTTY(); ttyErr == nil {
+			defer tty.Close()
+			out = tty
+		}
+	}
+
+	profile := getProfile(c, out)
 
 	config := NewConfig(awsFoldPath)
 	confSection, err := config.Conf.GetSection(Profile + " " + profile)
@@ -159,27 +176,24 @@ func loginAction(c *cli.Context) error {
 	}
 
 	var policy string
-	codeIn, codeOut := stdin, io.Writer(os.Stdout)
+	codeIn := stdin
 	if c.IsSet(Policy) {
 		if policy, err = loadPolicy(c.String(Policy)); err != nil {
 			return err
 		}
 		if c.String(Policy) == PolicyFromStdin {
-			tty, err := openTTY()
-			if err != nil {
-				return fmt.Errorf("stdin carries the policy and no terminal is available to enter the mfa code, %w", err)
+			if ttyErr != nil {
+				return fmt.Errorf("stdin carries the policy and no terminal is available to enter the mfa code, %w", ttyErr)
 			}
-			defer tty.Close()
-			codeIn, codeOut = tty, tty
+			codeIn = tty
 		}
 	}
 
-	code, err := promptSixDigitCode(codeIn, codeOut)
+	code, err := promptSixDigitCode(codeIn, out)
 	if err != nil {
 		return err
 	}
 
-	setToDefault := c.Bool("default")
 	if isRole {
 		return loginForRole(config, profile, code, setToDefault, policy, c.String(SessionName))
 	} else {

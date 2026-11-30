@@ -57,11 +57,13 @@ use `aws-login config mfa` or `aws-login config role` to config profile
 ### Role session options
 For a role profile, the assumed role session can be adjusted per login:
 
-- `--policy <file>`: attach a session policy (json) to restrict the session. Use `--policy -` to pipe the policy in; the mfa code is then asked on the terminal.
+- `--policy <file>`: attach a session policy (json) to restrict the session. Use `--policy -` to pipe the policy in; the mfa code is then read from the terminal.
+  With `--policy`, nothing is written to the aws `credentials` or `config` file. The session is printed to stdout in the same shape as `aws sts assume-role`, so it can be piped to tools that read that output. The mfa code prompt is written to the terminal, so it stays visible when the output is piped.
+  `--policy` cannot be used together with `--default`.
 - `--name <session-name>`: role session name, default is `cli`.
 
 ```bash
-aws-login -p my-role --policy ./read-only.json --name audit
+aws-login -p my-role --policy ./read-only.json --name audit | jq -r .Credentials.AccessKeyId
 cat ./read-only.json | aws-login -p my-role --policy -
 ```
 

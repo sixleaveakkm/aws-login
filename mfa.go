@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
 
 	"github.com/urfave/cli/v2"
 )
@@ -35,7 +36,7 @@ var MFACommand = &cli.Command{
 // configMFAAction is action function for `aws-login config mfa`
 func configMFAAction(c *cli.Context) error {
 	config := NewConfig(awsFoldPath)
-	profile := getProfile(c)
+	profile := getProfile(c, os.Stdout)
 	if !config.listPossibleProfiles().Contains(ShortSectionName(profile)) {
 		return errors.New("input profile is not valid")
 	}

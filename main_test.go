@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/assert"
@@ -182,11 +183,11 @@ aws_session_token = SESSION_TOKEN
 	assert.NoError(t, os.WriteFile(filepath.Join(dir, configFile_), []byte(conf), 0600))
 	assert.NoError(t, os.WriteFile(filepath.Join(dir, credentialsFile_), []byte(cred), 0600))
 
-	oldPath, oldDebugging, oldIn := awsFoldPath, debugging, stdin
+	oldPath, oldDebugging, oldIn, oldOut := awsFoldPath, debugging, stdin, stdout
 	awsFoldPath, debugging = dir, false
 	stdin = strings.NewReader("123456\n")
 	t.Cleanup(func() {
-		awsFoldPath, debugging, stdin = oldPath, oldDebugging, oldIn
+		awsFoldPath, debugging, stdin, stdout = oldPath, oldDebugging, oldIn, oldOut
 	})
 	return dir
 }
@@ -203,6 +204,11 @@ func expectRoleLogin(t *testing.T, policy string, sessionName string) {
 			AccessKey:    "ROLE_KEY_ID",
 			SecretKey:    "ROLE_SECRET",
 			SessionToken: "ROLE_SESSION_TOKEN",
+			Expiration:   time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC),
+			AssumedRoleUser: &AssumedRoleUser{
+				AssumedRoleId: "AROAEXAMPLE:" + sessionName,
+				Arn:           "arn:aws:sts::123456789012:assumed-role/dummy/" + sessionName,
+			},
 		}, nil
 	})
 	aws = m
@@ -212,6 +218,25 @@ const testPolicy = `{
 	"Version": "2012-10-17",
 	"Statement": [{"Effect": "Allow", "Action": "s3:Get*", "Resource": "*"}]
 }`
+
+// assertSessionJSON checks the role session is printed as json and the credentials file is left as credBefore
+func assertSessionJSON(t *testing.T, dir string, credBefore []byte, printed string, sessionName string) {
+	assert.JSONEq(t, fmt.Sprintf(`{
+		"Credentials": {
+			"AccessKeyId": "ROLE_KEY_ID",
+			"SecretAccessKey": "ROLE_SECRET",
+			"SessionToken": "ROLE_SESSION_TOKEN",
+			"Expiration": "2026-11-30T12:00:00Z"
+		},
+		"AssumedRoleUser": {
+			"AssumedRoleId": "AROAEXAMPLE:%[1]s",
+			"Arn": "arn:aws:sts::123456789012:assumed-role/dummy/%[1]s"
+		}
+	}`, sessionName), printed)
+	credAfter, _ := os.ReadFile(filepath.Join(dir, credentialsFile_))
+	assert.Equal(t, string(credBefore), string(credAfter))
+}
+
 const testPolicyCompact = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:Get*","Resource":"*"}]}`
 
 func TestRoleLoginDefaultSession(t *testing.T) {
@@ -228,12 +253,40 @@ func TestRoleLoginPolicyFile(t *testing.T) {
 	dir := useTempAWSFolder(t)
 	policyPath := filepath.Join(dir, "policy.json")
 	assert.NoError(t, os.WriteFile(policyPath, []byte(testPolicy), 0600))
+	var prompt, printed strings.Builder
+	stdout = &printed
+	credBefore, _ := os.ReadFile(filepath.Join(dir, credentialsFile_))
+	oldTTY := openTTY
+	t.Cleanup(func() { openTTY = oldTTY })
+	openTTY = func() (io.ReadWriteCloser, error) {
+		return fakeTTY{strings.NewReader(""), &prompt}, nil
+	}
 	expectRoleLogin(t, testPolicyCompact, "audit")
 
 	executor([]string{"aws-login", "-p", "test-role", "--policy", policyPath, "--name", "audit"})
 
-	out := NewConfig(dir)
-	assert.Equal(t, "ROLE_SESSION_TOKEN", out.Cred.Section("test-role").Key("aws_session_token").String())
+	assert.Contains(t, prompt.String(), "MFA code: ")
+	assertSessionJSON(t, dir, credBefore, printed.String(), "audit")
+}
+
+func TestRoleLoginPolicyEnvProfileNotice(t *testing.T) {
+	dir := useTempAWSFolder(t)
+	policyPath := filepath.Join(dir, "policy.json")
+	assert.NoError(t, os.WriteFile(policyPath, []byte(testPolicy), 0600))
+	t.Setenv("AWS_PROFILE", "test-role")
+	var out strings.Builder
+	stdout = io.Discard
+	oldTTY := openTTY
+	t.Cleanup(func() { openTTY = oldTTY })
+	openTTY = func() (io.ReadWriteCloser, error) {
+		return fakeTTY{strings.NewReader(""), &out}, nil
+	}
+	expectRoleLogin(t, testPolicyCompact, DefaultSessionName)
+
+	executor([]string{"aws-login", "--policy", policyPath})
+
+	assert.Contains(t, out.String(), "Using AWS_PROFILE environment: ")
+	assert.Contains(t, out.String(), "MFA code: ")
 }
 
 type fakeTTY struct {
@@ -246,6 +299,9 @@ func (fakeTTY) Close() error { return nil }
 func TestRoleLoginPolicyStdin(t *testing.T) {
 	dir := useTempAWSFolder(t)
 	stdin = strings.NewReader(testPolicy)
+	var printed strings.Builder
+	stdout = &printed
+	credBefore, _ := os.ReadFile(filepath.Join(dir, credentialsFile_))
 	oldTTY := openTTY
 	t.Cleanup(func() { openTTY = oldTTY })
 	openTTY = func() (io.ReadWriteCloser, error) {
@@ -255,6 +311,5 @@ func TestRoleLoginPolicyStdin(t *testing.T) {
 
 	executor([]string{"aws-login", "-p", "test-role", "--policy", "-"})
 
-	out := NewConfig(dir)
-	assert.Equal(t, "ROLE_KEY_ID", out.Cred.Section("test-role").Key("aws_access_key_id").String())
+	assertSessionJSON(t, dir, credBefore, printed.String(), DefaultSessionName)
 }

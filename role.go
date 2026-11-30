@@ -54,7 +54,7 @@ var RoleCommand = &cli.Command{
 
 func configRoleAction(c *cli.Context) error {
 	config := NewConfig(awsFoldPath)
-	profile := getProfile(c)
+	profile := getProfile(c, os.Stdout)
 	sourceProfile := c.String(SourceProfile)
 	if !config.listPossibleProfiles().Contains(ShortSectionName(sourceProfile)) {
 		return errors.New("input profile is not valid")
@@ -104,6 +104,8 @@ func getRoleSession(input *GetAssumeRoleRoleInput) (*SessionCredential, error) {
 	return aws.GetAssumeRoleSession(input)
 }
 
+// loginForRole saves the role session to the aws files.
+// With a session policy, the session is printed as json instead and nothing is saved.
 func loginForRole(config *Config, profile string, code string, toDefault bool, policy string, sessionName string) error {
 	// section <profile> must exists
 	confSection, err := config.Conf.GetSection(Profile + " " + profile)
@@ -152,6 +154,9 @@ func loginForRole(config *Config, profile string, code string, toDefault bool, p
 	out, err = getRoleSession(input)
 	if err != nil {
 		return fmt.Errorf("failed get mfa, %v\n", err)
+	}
+	if policy != "" {
+		return printSessionJSON(stdout, out)
 	}
 	config.saveCredential(out, profile, credentialsFile_)
 

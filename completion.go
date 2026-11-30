@@ -15,7 +15,7 @@ const (
 	TextShowHelp       = "display help document"
 	TextShowVersion    = "show version"
 	TextSetToDefault   = "set current profile to default"
-	TextPolicy         = "session policy json for role profile, a file path or - for stdin"
+	TextPolicy         = "session policy json for role profile, a file path or - for stdin, prints the session as json"
 	TextSessionName    = "role session name for role profile"
 
 	TextConfigMFA  = "generate config using mfa"
