@@ -14,7 +14,7 @@ func getProfile(c *cli.Context) string {
 	if profile == "" {
 		if envProfile := os.Getenv("AWS_PROFILE"); envProfile != "" && !strings.HasSuffix(envProfile, "_no_mfa") {
 			profile = envProfile
-			fmt.Fprint(messageOut(c), "Using AWS_PROFILE environment: ", a.Bold(a.Blue(fmt.Sprintf("%s\n", envProfile))))
+			fmt.Print("Using AWS_PROFILE environment: ", a.Bold(a.Blue(fmt.Sprintf("%s\n", envProfile))))
 		} else {
 			profile = "default"
 		}

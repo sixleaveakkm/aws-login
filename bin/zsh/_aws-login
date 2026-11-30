@@ -1,13 +1,26 @@
 #compdef aws-login
 
 _cli_zsh_autocomplete() {
-
   local -a opts
-  opts=("${(@f)$(_CLI_ZSH_AUTOCOMPLETE_HACK=1 ${words[@]:0:#words[@]-1} --generate-bash-completion)}")
+  local cur
+  cur=${words[-1]}
+  if [[ "$cur" == "-"* ]]; then
+    opts=("${(@f)$(${words[@]:0:#words[@]-1} ${cur} --generate-bash-completion)}")
+  else
+    opts=("${(@f)$(${words[@]:0:#words[@]-1} --generate-bash-completion)}")
+  fi
 
-  _describe 'values' opts
-
-  return
+  if [[ "${opts[1]}" != "" ]]; then
+    _describe 'values' opts
+  # other flags with no suggestions (--name, --role-arn, ...) take free text, not a path
+  elif [[ "${words[CURRENT-1]}" == "--policy" ]]; then
+    _files
+  fi
 }
 
-compdef _cli_zsh_autocomplete aws-login
+# autoloaded from fpath, the first Tab runs this file itself, so complete right away
+if [[ "${funcstack[1]}" == "_aws-login" ]]; then
+  _cli_zsh_autocomplete "$@"
+else
+  compdef _cli_zsh_autocomplete aws-login
+fi

@@ -1,16 +1,23 @@
 package main
 
 import (
+	"context"
 	"time"
 
-	aws_ "github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/session"
-	"github.com/aws/aws-sdk-go/service/iam"
-	"github.com/aws/aws-sdk-go/service/sts"
+	aws_ "github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/iam"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
 )
 
 const (
 	MFAPrefix = "arn:aws:iam::"
+
+	DefaultSessionName = "cli"
+
+	// fallbackRegion is used when neither the profile nor the environment sets a region,
+	// sdk v2 has no global endpoint fallback and fails without one.
+	fallbackRegion = "us-east-1"
 )
 
 type GetMFASessionInput struct {
@@ -28,6 +35,10 @@ type GetAssumeRoleRoleInput struct {
 	SerialNumber    string
 	DurationSeconds int64
 	Code            string
+	// Policy is an optional session policy document in json
+	Policy string
+	// SessionName is the role session name, DefaultSessionName if empty
+	SessionName string
 }
 
 type AWS interface {
@@ -47,33 +58,41 @@ type AWS interface {
 type AWSImpl struct {
 }
 
-func (s AWSImpl) GetMFAString(profile string) string {
-	sess := session.Must(session.NewSessionWithOptions(session.Options{Profile: profile}))
-	str := make(chan string, 1)
-	go func() {
-		si := iam.New(sess)
-		res, err := si.ListMFADevices(&iam.ListMFADevicesInput{})
-		if err != nil || len(res.MFADevices) == 0 {
-			str <- MFAPrefix
-		} else if sn := res.MFADevices[0].SerialNumber; sn != nil {
-			str <- *sn
-		}
-	}()
+func loadAWSConfig(ctx context.Context, profile string) (aws_.Config, error) {
+	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithSharedConfigProfile(profile))
+	if err != nil {
+		return cfg, err
+	}
+	if cfg.Region == "" {
+		cfg.Region = fallbackRegion
+	}
+	return cfg, nil
+}
 
-	select {
-	case res := <-str:
-		return res
-	case <-time.After(1500 * time.Millisecond):
+func (s AWSImpl) GetMFAString(profile string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+
+	cfg, err := loadAWSConfig(ctx, profile)
+	if err != nil {
 		return MFAPrefix
 	}
+	res, err := iam.NewFromConfig(cfg).ListMFADevices(ctx, &iam.ListMFADevicesInput{})
+	if err != nil || len(res.MFADevices) == 0 || res.MFADevices[0].SerialNumber == nil {
+		return MFAPrefix
+	}
+	return *res.MFADevices[0].SerialNumber
 }
 
 func (s AWSImpl) GetMFASession(input *GetMFASessionInput) (*SessionCredential, error) {
-	sess := session.Must(session.NewSessionWithOptions(session.Options{Profile: input.Profile}))
-	svc := sts.New(sess)
+	ctx := context.Background()
+	cfg, err := loadAWSConfig(ctx, input.Profile)
+	if err != nil {
+		return nil, err
+	}
 
-	output, err := svc.GetSessionToken(&sts.GetSessionTokenInput{
-		DurationSeconds: aws_.Int64(input.DurationSeconds),
+	output, err := sts.NewFromConfig(cfg).GetSessionToken(ctx, &sts.GetSessionTokenInput{
+		DurationSeconds: aws_.Int32(int32(input.DurationSeconds)),
 		SerialNumber:    aws_.String(input.SerialNumber),
 		TokenCode:       aws_.String(input.Code),
 	})
@@ -81,43 +100,42 @@ func (s AWSImpl) GetMFASession(input *GetMFASessionInput) (*SessionCredential, e
 		return nil, err
 	}
 	return &SessionCredential{
-		AccessKey:    *output.Credentials.AccessKeyId,
-		SecretKey:    *output.Credentials.SecretAccessKey,
-		SessionToken: *output.Credentials.SessionToken,
-		Expiration:   aws_.TimeValue(output.Credentials.Expiration),
+		AccessKey:    aws_.ToString(output.Credentials.AccessKeyId),
+		SecretKey:    aws_.ToString(output.Credentials.SecretAccessKey),
+		SessionToken: aws_.ToString(output.Credentials.SessionToken),
 	}, nil
 }
 
 func (s AWSImpl) GetAssumeRoleSession(input *GetAssumeRoleRoleInput) (*SessionCredential, error) {
-	sess := session.Must(session.NewSessionWithOptions(session.Options{Profile: input.SourceProfile}))
-	svc := sts.New(sess)
+	ctx := context.Background()
+	cfg, err := loadAWSConfig(ctx, input.SourceProfile)
+	if err != nil {
+		return nil, err
+	}
 
+	sessionName := input.SessionName
+	if sessionName == "" {
+		sessionName = DefaultSessionName
+	}
 	assumeRoleInput := &sts.AssumeRoleInput{
-		DurationSeconds: aws_.Int64(input.DurationSeconds),
-		SerialNumber:    aws_.String(input.SerialNumber),
+		DurationSeconds: aws_.Int32(int32(input.DurationSeconds)),
 		RoleArn:         &input.AssumeRoleArn,
-		// Give a dummy session name
-		RoleSessionName: aws_.String("cli"),
+		RoleSessionName: &sessionName,
+	}
+	if input.Policy != "" {
+		assumeRoleInput.Policy = &input.Policy
 	}
 	if input.SerialNumber != "" {
 		assumeRoleInput.SerialNumber = &input.SerialNumber
 		assumeRoleInput.TokenCode = &input.Code
 	}
-	output, err := svc.AssumeRole(assumeRoleInput)
+	output, err := sts.NewFromConfig(cfg).AssumeRole(ctx, assumeRoleInput)
 	if err != nil {
 		return nil, err
 	}
-	cred := &SessionCredential{
-		AccessKey:    *output.Credentials.AccessKeyId,
-		SecretKey:    *output.Credentials.SecretAccessKey,
-		SessionToken: *output.Credentials.SessionToken,
-		Expiration:   aws_.TimeValue(output.Credentials.Expiration),
-	}
-	if u := output.AssumedRoleUser; u != nil {
-		cred.AssumedRoleUser = &AssumedRoleUser{
-			AssumedRoleId: aws_.StringValue(u.AssumedRoleId),
-			Arn:           aws_.StringValue(u.Arn),
-		}
-	}
-	return cred, nil
+	return &SessionCredential{
+		AccessKey:    aws_.ToString(output.Credentials.AccessKeyId),
+		SecretKey:    aws_.ToString(output.Credentials.SecretAccessKey),
+		SessionToken: aws_.ToString(output.Credentials.SessionToken),
+	}, nil
 }

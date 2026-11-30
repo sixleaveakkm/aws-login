@@ -12,10 +12,10 @@ import (
 
 var stdin io.Reader = os.Stdin
 
-// promptSixDigitCode, prompt user on w to enter six digit code and return the code with enter
+// promptSixDigitCode, prompt user on w to enter six digit code on r and return the code with enter
 // If input if incorrect, prompt to re-enter
-func promptSixDigitCode(w io.Writer) (string, error) {
-	reader := bufio.NewReader(stdin)
+func promptSixDigitCode(r io.Reader, w io.Writer) (string, error) {
+	reader := bufio.NewReader(r)
 	fmt.Fprint(w, a.Bold(a.BrightCyan("MFA code: ")))
 
 	for {

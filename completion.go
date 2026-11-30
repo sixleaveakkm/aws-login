@@ -15,7 +15,8 @@ const (
 	TextShowHelp       = "display help document"
 	TextShowVersion    = "show version"
 	TextSetToDefault   = "set current profile to default"
-	TextJSON           = "print session as json to stdout instead of writing credentials file"
+	TextPolicy         = "session policy json for role profile, a file path or - for stdin"
+	TextSessionName    = "role session name for role profile"
 
 	TextConfigMFA  = "generate config using mfa"
 	TextConfigRole = "generate config for role using mfa"
@@ -71,7 +72,8 @@ func loginBashComplete(c *cli.Context) {
 	if last == "" {
 		printWithExplain("config", TextGenerateConfig)
 		printWithExplain("--profile", TextProfile)
-		printWithExplain("--json", TextJSON)
+		printWithExplain("--policy", TextPolicy)
+		printWithExplain("--name", TextSessionName)
 		printWithExplain("--help", TextShowHelp)
 		printWithExplain("--version", TextShowVersion)
 		return
@@ -81,6 +83,10 @@ func loginBashComplete(c *cli.Context) {
 		for k, v := range NewConfig(awsFoldPath).listMFAProfiles() {
 			printWithExplain(k, v)
 		}
+		return
+	}
+
+	if last == "--policy" || last == "--name" {
 		return
 	}
 
@@ -106,11 +112,18 @@ func loginBashComplete(c *cli.Context) {
 			printWithExplain("-d", TextSetToDefault)
 		}
 	}
-	if !flagSet.Contains(JSON) {
+	if !flagSet.Contains(Policy) {
 		if last == "--" {
-			printWithExplain(JSON, TextJSON)
+			printWithExplain(Policy, TextPolicy)
 		} else if last != "-" {
-			printWithExplain("--json", TextJSON)
+			printWithExplain("--policy", TextPolicy)
+		}
+	}
+	if !flagSet.Contains(SessionName) {
+		if last == "--" {
+			printWithExplain(SessionName, TextSessionName)
+		} else if last != "-" {
+			printWithExplain("--name", TextSessionName)
 		}
 	}
 }

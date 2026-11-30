@@ -80,7 +80,7 @@ func configMFAAction(c *cli.Context) error {
 
 // loginForMFA
 // <prof> must exists in config, <prof_no_mfa> or <profile prof_no_mfa> exists in credential
-func loginForMFA(config *Config, profile string, code string, toDefault bool, asJSON bool) error {
+func loginForMFA(config *Config, profile string, code string, toDefault bool) error {
 	profileNoMFA := fmt.Sprintf("%s%s", profile, excludeConfigPostfix)
 	_, err := config.Cred.GetSection(profileNoMFA)
 	if err != nil {
@@ -104,9 +104,6 @@ func loginForMFA(config *Config, profile string, code string, toDefault bool, as
 	})
 	if err != nil {
 		return fmt.Errorf("failed get mfa, %v\n", err)
-	}
-	if asJSON {
-		return printSessionJSON(stdout, out)
 	}
 	cred := &SessionCredential{
 		AccessKey:    out.AccessKey,

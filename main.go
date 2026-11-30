@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -23,7 +25,10 @@ const (
 	SourceProfile      = "source-profile"
 	RoleArn            = "role-arn"
 	NoMFA              = "no-mfa"
-	JSON               = "json"
+	Policy             = "policy"
+	SessionName        = "name"
+	// PolicyFromStdin is the --policy value to read the policy from stdin
+	PolicyFromStdin = "-"
 	// DefaultDurationSeconds 12 hours
 	DefaultDurationSeconds = 43200
 )
@@ -63,9 +68,14 @@ func executor(args []string) {
 				Usage:   "profile set as default",
 				Value:   false,
 			},
-			&cli.BoolFlag{
-				Name:  JSON,
-				Usage: "print the session as json (same shape as 'aws sts assume-role') to stdout instead of writing to the credentials file",
+			&cli.StringFlag{
+				Name:  Policy,
+				Usage: "session policy json to restrict the assumed role session, a file path or \"-\" to read from stdin (role profile only)",
+			},
+			&cli.StringFlag{
+				Name:  SessionName,
+				Usage: "role session name (role profile only)",
+				Value: DefaultSessionName,
 			},
 		},
 		Action:       loginAction,
@@ -100,33 +110,39 @@ func isSixDigit(code string) bool {
 	return reg.MatchString(code)
 }
 
-// messageOut is where prompts and notices go.
-// With --json, stdout carries only the json, so they go to stderr.
-func messageOut(c *cli.Context) io.Writer {
-	if c.Bool(JSON) {
-		return os.Stderr
+// openTTY opens the terminal to prompt on while stdin carries the policy.
+var openTTY = func() (io.ReadWriteCloser, error) {
+	return os.OpenFile("/dev/tty", os.O_RDWR, 0)
+}
+
+// loadPolicy reads the session policy from a file path, or from stdin when from is PolicyFromStdin.
+// It returns the policy as compact json, since whitespace counts against the sts size limit.
+func loadPolicy(from string) (string, error) {
+	var raw []byte
+	var err error
+	if from == PolicyFromStdin {
+		raw, err = io.ReadAll(stdin)
+	} else {
+		raw, err = os.ReadFile(from)
 	}
-	return stdout
+	if err != nil {
+		return "", fmt.Errorf("failed to read policy, %w", err)
+	}
+	var buf bytes.Buffer
+	if err = json.Compact(&buf, raw); err != nil {
+		return "", fmt.Errorf("policy is not valid json, %w", err)
+	}
+	return buf.String(), nil
 }
 
 // login process the input, and handler to mfa's or role's login function
 // the input profile is checked previously
 func loginAction(c *cli.Context) error {
-	setToDefault := c.Bool("default")
-	asJSON := c.Bool(JSON)
-	if asJSON && setToDefault {
-		return fmt.Errorf("--%s writes nothing to aws files, it cannot be used with --default", JSON)
-	}
-
 	if c.Args().Present() {
 		return fmt.Errorf("unexpected argument %q, the mfa code is entered at the prompt", c.Args().First())
 	}
 
 	profile := getProfile(c)
-	code, err := promptSixDigitCode(messageOut(c))
-	if err != nil {
-		return err
-	}
 
 	config := NewConfig(awsFoldPath)
 	confSection, err := config.Conf.GetSection(Profile + " " + profile)
@@ -137,9 +153,36 @@ func loginAction(c *cli.Context) error {
 	var confData ConfigData
 	_ = confSection.MapTo(&confData)
 
-	if confData.SourceProfile != "" {
-		return loginForRole(config, profile, code, setToDefault, asJSON)
+	isRole := confData.SourceProfile != ""
+	if !isRole && (c.IsSet(Policy) || c.IsSet(SessionName)) {
+		return fmt.Errorf("--%s and --%s only apply to a role profile, %q is a mfa profile", Policy, SessionName, profile)
+	}
+
+	var policy string
+	codeIn, codeOut := stdin, io.Writer(os.Stdout)
+	if c.IsSet(Policy) {
+		if policy, err = loadPolicy(c.String(Policy)); err != nil {
+			return err
+		}
+		if c.String(Policy) == PolicyFromStdin {
+			tty, err := openTTY()
+			if err != nil {
+				return fmt.Errorf("stdin carries the policy and no terminal is available to enter the mfa code, %w", err)
+			}
+			defer tty.Close()
+			codeIn, codeOut = tty, tty
+		}
+	}
+
+	code, err := promptSixDigitCode(codeIn, codeOut)
+	if err != nil {
+		return err
+	}
+
+	setToDefault := c.Bool("default")
+	if isRole {
+		return loginForRole(config, profile, code, setToDefault, policy, c.String(SessionName))
 	} else {
-		return loginForMFA(config, profile, code, setToDefault, asJSON)
+		return loginForMFA(config, profile, code, setToDefault)
 	}
 }

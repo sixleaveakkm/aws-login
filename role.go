@@ -104,7 +104,7 @@ func getRoleSession(input *GetAssumeRoleRoleInput) (*SessionCredential, error) {
 	return aws.GetAssumeRoleSession(input)
 }
 
-func loginForRole(config *Config, profile string, code string, toDefault bool, asJSON bool) error {
+func loginForRole(config *Config, profile string, code string, toDefault bool, policy string, sessionName string) error {
 	// section <profile> must exists
 	confSection, err := config.Conf.GetSection(Profile + " " + profile)
 	if err != nil {
@@ -144,15 +144,14 @@ func loginForRole(config *Config, profile string, code string, toDefault bool, a
 		SerialNumber:    confData.SerialNumber,
 		DurationSeconds: confData.DurationSeconds,
 		Code:            code,
+		Policy:          policy,
+		SessionName:     sessionName,
 	}
 
 	var out *SessionCredential
 	out, err = getRoleSession(input)
 	if err != nil {
 		return fmt.Errorf("failed get mfa, %v\n", err)
-	}
-	if asJSON {
-		return printSessionJSON(stdout, out)
 	}
 	config.saveCredential(out, profile, credentialsFile_)
 

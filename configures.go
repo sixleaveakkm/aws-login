@@ -7,7 +7,6 @@ import (
 	"os/user"
 	"path/filepath"
 	"strings"
-	"time"
 
 	. "github.com/deckarep/golang-set"
 	"gopkg.in/ini.v1"
@@ -34,14 +33,6 @@ type SessionCredential struct {
 	AccessKey    string `ini:"aws_access_key_id,omitempty"`
 	SecretKey    string `ini:"aws_secret_access_key,omitempty"`
 	SessionToken string `ini:"aws_session_token,omitempty"`
-
-	Expiration      time.Time        `ini:"-"`
-	AssumedRoleUser *AssumedRoleUser `ini:"-"`
-}
-
-type AssumedRoleUser struct {
-	AssumedRoleId string
-	Arn           string
 }
 
 type ConfigData struct {

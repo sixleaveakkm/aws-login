@@ -1,13 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/golang/mock/gomock"
 	"github.com/stretchr/testify/assert"
@@ -161,21 +160,21 @@ func Test_isSixDigit(t *testing.T) {
 // useTempAWSFolder points the aws folder to a temp folder holding a mfa profile and a role profile
 func useTempAWSFolder(t *testing.T) string {
 	dir := t.TempDir()
-	conf := `[profile json-mfa]
+	conf := `[profile test-mfa]
 mfa_serial = arn:mfa
 duration = 43200
 
-[profile json-role]
+[profile test-role]
 mfa_serial = arn:mfa
 duration = 3600
-c_source_profile = json-mfa
+c_source_profile = test-mfa
 c_role_arn = arn:aws:iam::123456789012:role/dummy
 `
-	cred := `[json-mfa_no_mfa]
+	cred := `[test-mfa_no_mfa]
 aws_access_key_id = ORIGIN_KEY_ID
 aws_secret_access_key = ORIGIN_SECRET
 
-[json-mfa]
+[test-mfa]
 aws_access_key_id = SESSION_KEY_ID
 aws_secret_access_key = SESSION_SECRET
 aws_session_token = SESSION_TOKEN
@@ -183,83 +182,79 @@ aws_session_token = SESSION_TOKEN
 	assert.NoError(t, os.WriteFile(filepath.Join(dir, configFile_), []byte(conf), 0600))
 	assert.NoError(t, os.WriteFile(filepath.Join(dir, credentialsFile_), []byte(cred), 0600))
 
-	oldPath, oldDebugging, oldOut := awsFoldPath, debugging, stdout
+	oldPath, oldDebugging, oldIn := awsFoldPath, debugging, stdin
 	awsFoldPath, debugging = dir, false
 	stdin = strings.NewReader("123456\n")
 	t.Cleanup(func() {
-		awsFoldPath, debugging, stdout = oldPath, oldDebugging, oldOut
+		awsFoldPath, debugging, stdin = oldPath, oldDebugging, oldIn
 	})
 	return dir
 }
 
-func TestRoleLoginJSON(t *testing.T) {
-	dir := useTempAWSFolder(t)
+func expectRoleLogin(t *testing.T, policy string, sessionName string) {
 	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
+	t.Cleanup(ctrl.Finish)
 	m := NewMockAWS(ctrl)
-	m.EXPECT().GetAssumeRoleSession(gomock.Any()).Return(&SessionCredential{
-		AccessKey:    "ROLE_KEY_ID",
-		SecretKey:    "ROLE_SECRET",
-		SessionToken: "ROLE_SESSION_TOKEN",
-		Expiration:   time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC),
-		AssumedRoleUser: &AssumedRoleUser{
-			AssumedRoleId: "AROAEXAMPLE:cli",
-			Arn:           "arn:aws:sts::123456789012:assumed-role/dummy/cli",
-		},
-	}, nil)
+	m.EXPECT().GetAssumeRoleSession(gomock.Any()).DoAndReturn(func(input *GetAssumeRoleRoleInput) (*SessionCredential, error) {
+		assert.Equal(t, policy, input.Policy)
+		assert.Equal(t, sessionName, input.SessionName)
+		assert.Equal(t, "123456", input.Code)
+		return &SessionCredential{
+			AccessKey:    "ROLE_KEY_ID",
+			SecretKey:    "ROLE_SECRET",
+			SessionToken: "ROLE_SESSION_TOKEN",
+		}, nil
+	})
 	aws = m
-
-	var buf bytes.Buffer
-	stdout = &buf
-	credBefore, _ := os.ReadFile(filepath.Join(dir, credentialsFile_))
-
-	executor([]string{"aws-login", "-p", "json-role", "--json"})
-
-	assert.JSONEq(t, `{
-		"Credentials": {
-			"AccessKeyId": "ROLE_KEY_ID",
-			"SecretAccessKey": "ROLE_SECRET",
-			"SessionToken": "ROLE_SESSION_TOKEN",
-			"Expiration": "2026-11-30T12:00:00Z"
-		},
-		"AssumedRoleUser": {
-			"AssumedRoleId": "AROAEXAMPLE:cli",
-			"Arn": "arn:aws:sts::123456789012:assumed-role/dummy/cli"
-		}
-	}`, buf.String())
-
-	credAfter, _ := os.ReadFile(filepath.Join(dir, credentialsFile_))
-	assert.Equal(t, string(credBefore), string(credAfter))
 }
 
-func TestMFALoginJSON(t *testing.T) {
+const testPolicy = `{
+	"Version": "2012-10-17",
+	"Statement": [{"Effect": "Allow", "Action": "s3:Get*", "Resource": "*"}]
+}`
+const testPolicyCompact = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:Get*","Resource":"*"}]}`
+
+func TestRoleLoginDefaultSession(t *testing.T) {
 	dir := useTempAWSFolder(t)
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-	m := NewMockAWS(ctrl)
-	m.EXPECT().GetMFASession(gomock.Any()).Return(&SessionCredential{
-		AccessKey:    "MFA_KEY_ID",
-		SecretKey:    "MFA_SECRET",
-		SessionToken: "MFA_SESSION_TOKEN",
-		Expiration:   time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC),
-	}, nil)
-	aws = m
+	expectRoleLogin(t, "", DefaultSessionName)
 
-	var buf bytes.Buffer
-	stdout = &buf
-	credBefore, _ := os.ReadFile(filepath.Join(dir, credentialsFile_))
+	executor([]string{"aws-login", "-p", "test-role"})
 
-	executor([]string{"aws-login", "-p", "json-mfa", "--json"})
+	out := NewConfig(dir)
+	assert.Equal(t, "ROLE_KEY_ID", out.Cred.Section("test-role").Key("aws_access_key_id").String())
+}
 
-	assert.JSONEq(t, `{
-		"Credentials": {
-			"AccessKeyId": "MFA_KEY_ID",
-			"SecretAccessKey": "MFA_SECRET",
-			"SessionToken": "MFA_SESSION_TOKEN",
-			"Expiration": "2026-11-30T12:00:00Z"
-		}
-	}`, buf.String())
+func TestRoleLoginPolicyFile(t *testing.T) {
+	dir := useTempAWSFolder(t)
+	policyPath := filepath.Join(dir, "policy.json")
+	assert.NoError(t, os.WriteFile(policyPath, []byte(testPolicy), 0600))
+	expectRoleLogin(t, testPolicyCompact, "audit")
 
-	credAfter, _ := os.ReadFile(filepath.Join(dir, credentialsFile_))
-	assert.Equal(t, string(credBefore), string(credAfter))
+	executor([]string{"aws-login", "-p", "test-role", "--policy", policyPath, "--name", "audit"})
+
+	out := NewConfig(dir)
+	assert.Equal(t, "ROLE_SESSION_TOKEN", out.Cred.Section("test-role").Key("aws_session_token").String())
+}
+
+type fakeTTY struct {
+	io.Reader
+	io.Writer
+}
+
+func (fakeTTY) Close() error { return nil }
+
+func TestRoleLoginPolicyStdin(t *testing.T) {
+	dir := useTempAWSFolder(t)
+	stdin = strings.NewReader(testPolicy)
+	oldTTY := openTTY
+	t.Cleanup(func() { openTTY = oldTTY })
+	openTTY = func() (io.ReadWriteCloser, error) {
+		return fakeTTY{strings.NewReader("123456\n"), io.Discard}, nil
+	}
+	expectRoleLogin(t, testPolicyCompact, DefaultSessionName)
+
+	executor([]string{"aws-login", "-p", "test-role", "--policy", "-"})
+
+	out := NewConfig(dir)
+	assert.Equal(t, "ROLE_KEY_ID", out.Cred.Section("test-role").Key("aws_access_key_id").String())
 }

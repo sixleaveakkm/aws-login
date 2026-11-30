@@ -54,16 +54,16 @@ use `aws-login config mfa` or `aws-login config role` to config profile
  
 3. Done
 
-### Print the session as JSON
-`aws-login --profile <your-profile-name> --json`
+### Role session options
+For a role profile, the assumed role session can be adjusted per login:
 
-With `--json`, nothing is written to the aws `credentials` or `config` file. The session is printed to stdout in the same shape as `aws sts assume-role` (role profile) or `aws sts get-session-token` (mfa profile), so it can be piped to tools that read that output. The mfa code prompt goes to stderr.
+- `--policy <file>`: attach a session policy (json) to restrict the session. Use `--policy -` to pipe the policy in; the mfa code is then asked on the terminal.
+- `--name <session-name>`: role session name, default is `cli`.
 
 ```bash
-aws-login -p my-role --json | jq -r .Credentials.AccessKeyId
+aws-login -p my-role --policy ./read-only.json --name audit
+cat ./read-only.json | aws-login -p my-role --policy -
 ```
-
-`--json` cannot be used together with `--default`.
 
 4. Extra (`aws-export`)
 ### zsh
