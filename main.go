@@ -8,12 +8,13 @@ import (
 	"log"
 	"os"
 	"regexp"
+	"strings"
 
 	"github.com/urfave/cli/v2"
 	"gopkg.in/ini.v1"
 )
 
-const Version = "0.7"
+const Version = "0.8"
 
 const (
 	Duration           = "duration"
@@ -26,9 +27,12 @@ const (
 	RoleArn            = "role-arn"
 	NoMFA              = "no-mfa"
 	Policy             = "policy"
+	PolicyArns         = "policy-arns"
 	SessionName        = "name"
 	// PolicyFromStdin is the --policy value to read the policy from stdin
 	PolicyFromStdin = "-"
+	// MaxPolicyArns is the sts limit of managed session policies
+	MaxPolicyArns = 10
 	// DefaultDurationSeconds 12 hours
 	DefaultDurationSeconds = 43200
 )
@@ -71,6 +75,10 @@ func executor(args []string) {
 			&cli.StringFlag{
 				Name:  Policy,
 				Usage: "session policy json to restrict the assumed role session, a file path or \"-\" to read from stdin. The session is printed as json (same shape as 'aws sts assume-role') to stdout instead of writing to the credentials file (role profile only)",
+			},
+			&cli.StringSliceFlag{
+				Name:  PolicyArns,
+				Usage: "managed policy arns used as session policies to restrict the assumed role session, comma separated or given multiple times, up to 10. The session is printed as json like --policy, and it cannot be used with --policy (role profile only)",
 			},
 			&cli.StringFlag{
 				Name:  SessionName,
@@ -135,6 +143,24 @@ func loadPolicy(from string) (string, error) {
 	return buf.String(), nil
 }
 
+var policyArnPattern = regexp.MustCompile(`^arn:[a-z0-9-]+:iam::(\d{12}|aws):policy/.+$`)
+
+// parsePolicyArns checks the --policy-arns values are iam policy arns within the sts limit.
+func parsePolicyArns(values []string) ([]string, error) {
+	arns := make([]string, 0, len(values))
+	for _, v := range values {
+		arn := strings.TrimSpace(v)
+		if !policyArnPattern.MatchString(arn) {
+			return nil, fmt.Errorf("%q is not a managed policy arn, expect arn:aws:iam::<account-id|aws>:policy/<name>", arn)
+		}
+		arns = append(arns, arn)
+	}
+	if len(arns) > MaxPolicyArns {
+		return nil, fmt.Errorf("--%s takes at most %d arns, got %d", PolicyArns, MaxPolicyArns, len(arns))
+	}
+	return arns, nil
+}
+
 // login process the input, and handler to mfa's or role's login function
 // the input profile is checked previously
 func loginAction(c *cli.Context) error {
@@ -143,15 +169,19 @@ func loginAction(c *cli.Context) error {
 	}
 
 	setToDefault := c.Bool("default")
-	if c.IsSet(Policy) && setToDefault {
-		return fmt.Errorf("--%s writes nothing to aws files, it cannot be used with --default", Policy)
+	if c.IsSet(Policy) && c.IsSet(PolicyArns) {
+		return fmt.Errorf("--%s and --%s cannot be used together", Policy, PolicyArns)
+	}
+	restricted := c.IsSet(Policy) || c.IsSet(PolicyArns)
+	if restricted && setToDefault {
+		return fmt.Errorf("--%s and --%s write nothing to aws files, they cannot be used with --default", Policy, PolicyArns)
 	}
 
-	// With --policy, stdout carries only the json, so prompts and notices go to the terminal.
+	// With a session policy, stdout carries only the json, so prompts and notices go to the terminal.
 	out := io.Writer(os.Stdout)
 	var tty io.ReadWriteCloser
 	var ttyErr error
-	if c.IsSet(Policy) {
+	if restricted {
 		out = os.Stderr
 		if tty, ttyErr = openTTY(); ttyErr == nil {
 			defer tty.Close()
@@ -171,14 +201,19 @@ func loginAction(c *cli.Context) error {
 	_ = confSection.MapTo(&confData)
 
 	isRole := confData.SourceProfile != ""
-	if !isRole && (c.IsSet(Policy) || c.IsSet(SessionName)) {
-		return fmt.Errorf("--%s and --%s only apply to a role profile, %q is a mfa profile", Policy, SessionName, profile)
+	if !isRole && (restricted || c.IsSet(SessionName)) {
+		return fmt.Errorf("--%s, --%s and --%s only apply to a role profile, %q is a mfa profile", Policy, PolicyArns, SessionName, profile)
 	}
 
-	var policy string
+	session := roleSessionOptions{Name: c.String(SessionName)}
+	if c.IsSet(PolicyArns) {
+		if session.PolicyArns, err = parsePolicyArns(c.StringSlice(PolicyArns)); err != nil {
+			return err
+		}
+	}
 	codeIn := stdin
 	if c.IsSet(Policy) {
-		if policy, err = loadPolicy(c.String(Policy)); err != nil {
+		if session.Policy, err = loadPolicy(c.String(Policy)); err != nil {
 			return err
 		}
 		if c.String(Policy) == PolicyFromStdin {
@@ -195,7 +230,7 @@ func loginAction(c *cli.Context) error {
 	}
 
 	if isRole {
-		return loginForRole(config, profile, code, setToDefault, policy, c.String(SessionName))
+		return loginForRole(config, profile, code, setToDefault, session)
 	} else {
 		return loginForMFA(config, profile, code, setToDefault)
 	}

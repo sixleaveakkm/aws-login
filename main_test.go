@@ -192,12 +192,13 @@ aws_session_token = SESSION_TOKEN
 	return dir
 }
 
-func expectRoleLogin(t *testing.T, policy string, sessionName string) {
+func expectRoleLogin(t *testing.T, policy string, sessionName string, policyArns ...string) {
 	ctrl := gomock.NewController(t)
 	t.Cleanup(ctrl.Finish)
 	m := NewMockAWS(ctrl)
 	m.EXPECT().GetAssumeRoleSession(gomock.Any()).DoAndReturn(func(input *GetAssumeRoleRoleInput) (*SessionCredential, error) {
 		assert.Equal(t, policy, input.Policy)
+		assert.ElementsMatch(t, policyArns, input.PolicyArns)
 		assert.Equal(t, sessionName, input.SessionName)
 		assert.Equal(t, "123456", input.Code)
 		return &SessionCredential{
@@ -312,4 +313,49 @@ func TestRoleLoginPolicyStdin(t *testing.T) {
 	executor([]string{"aws-login", "-p", "test-role", "--policy", "-"})
 
 	assertSessionJSON(t, dir, credBefore, printed.String(), DefaultSessionName)
+}
+
+func TestRoleLoginPolicyArns(t *testing.T) {
+	const readOnly = "arn:aws:iam::aws:policy/ReadOnlyAccess"
+	const custom = "arn:aws:iam::123456789012:policy/team/my-policy"
+	for name, args := range map[string][]string{
+		"comma separated": {"--policy-arns", readOnly + "," + custom},
+		"repeated":        {"--policy-arns", readOnly, "--policy-arns", custom},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := useTempAWSFolder(t)
+			var prompt, printed strings.Builder
+			stdout = &printed
+			credBefore, _ := os.ReadFile(filepath.Join(dir, credentialsFile_))
+			oldTTY := openTTY
+			t.Cleanup(func() { openTTY = oldTTY })
+			openTTY = func() (io.ReadWriteCloser, error) {
+				return fakeTTY{strings.NewReader(""), &prompt}, nil
+			}
+			expectRoleLogin(t, "", DefaultSessionName, readOnly, custom)
+
+			executor(append([]string{"aws-login", "-p", "test-role"}, args...))
+
+			assert.Contains(t, prompt.String(), "MFA code: ")
+			assertSessionJSON(t, dir, credBefore, printed.String(), DefaultSessionName)
+		})
+	}
+}
+
+func TestParsePolicyArns(t *testing.T) {
+	arns, err := parsePolicyArns([]string{" arn:aws:iam::aws:policy/ReadOnlyAccess ", "arn:aws-cn:iam::123456789012:policy/a"})
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"arn:aws:iam::aws:policy/ReadOnlyAccess", "arn:aws-cn:iam::123456789012:policy/a"}, arns)
+
+	for _, bad := range []string{"", "ReadOnlyAccess", "arn:aws:iam::123456789012:role/admin", "arn:aws:s3:::bucket"} {
+		_, err = parsePolicyArns([]string{bad})
+		assert.Error(t, err, bad)
+	}
+
+	tooMany := make([]string, MaxPolicyArns+1)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("arn:aws:iam::123456789012:policy/p%d", i)
+	}
+	_, err = parsePolicyArns(tooMany)
+	assert.ErrorContains(t, err, "at most 10")
 }

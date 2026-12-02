@@ -104,9 +104,22 @@ func getRoleSession(input *GetAssumeRoleRoleInput) (*SessionCredential, error) {
 	return aws.GetAssumeRoleSession(input)
 }
 
+// roleSessionOptions are the per login adjustments of an assumed role session
+type roleSessionOptions struct {
+	Name string
+	// Policy is an inline session policy document in json
+	Policy string
+	// PolicyArns are managed policies used as session policies
+	PolicyArns []string
+}
+
+func (o roleSessionOptions) restricted() bool {
+	return o.Policy != "" || len(o.PolicyArns) > 0
+}
+
 // loginForRole saves the role session to the aws files.
 // With a session policy, the session is printed as json instead and nothing is saved.
-func loginForRole(config *Config, profile string, code string, toDefault bool, policy string, sessionName string) error {
+func loginForRole(config *Config, profile string, code string, toDefault bool, session roleSessionOptions) error {
 	// section <profile> must exists
 	confSection, err := config.Conf.GetSection(Profile + " " + profile)
 	if err != nil {
@@ -146,8 +159,9 @@ func loginForRole(config *Config, profile string, code string, toDefault bool, p
 		SerialNumber:    confData.SerialNumber,
 		DurationSeconds: confData.DurationSeconds,
 		Code:            code,
-		Policy:          policy,
-		SessionName:     sessionName,
+		Policy:          session.Policy,
+		PolicyArns:      session.PolicyArns,
+		SessionName:     session.Name,
 	}
 
 	var out *SessionCredential
@@ -155,7 +169,7 @@ func loginForRole(config *Config, profile string, code string, toDefault bool, p
 	if err != nil {
 		return fmt.Errorf("failed get mfa, %v\n", err)
 	}
-	if policy != "" {
+	if session.restricted() {
 		return printSessionJSON(stdout, out)
 	}
 	config.saveCredential(out, profile, credentialsFile_)

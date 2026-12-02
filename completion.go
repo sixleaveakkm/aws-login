@@ -16,6 +16,7 @@ const (
 	TextShowVersion    = "show version"
 	TextSetToDefault   = "set current profile to default"
 	TextPolicy         = "session policy json for role profile, a file path or - for stdin, prints the session as json"
+	TextPolicyArns     = "managed policy arns as session policies for role profile, comma separated, prints the session as json"
 	TextSessionName    = "role session name for role profile"
 
 	TextConfigMFA  = "generate config using mfa"
@@ -73,6 +74,7 @@ func loginBashComplete(c *cli.Context) {
 		printWithExplain("config", TextGenerateConfig)
 		printWithExplain("--profile", TextProfile)
 		printWithExplain("--policy", TextPolicy)
+		printWithExplain("--policy-arns", TextPolicyArns)
 		printWithExplain("--name", TextSessionName)
 		printWithExplain("--help", TextShowHelp)
 		printWithExplain("--version", TextShowVersion)
@@ -86,7 +88,7 @@ func loginBashComplete(c *cli.Context) {
 		return
 	}
 
-	if last == "--policy" || last == "--name" {
+	if last == "--policy" || last == "--policy-arns" || last == "--name" {
 		return
 	}
 
@@ -112,11 +114,14 @@ func loginBashComplete(c *cli.Context) {
 			printWithExplain("-d", TextSetToDefault)
 		}
 	}
-	if !flagSet.Contains(Policy) {
+	// --policy and --policy-arns are mutually exclusive
+	if !flagSet.Contains(Policy) && !flagSet.Contains(PolicyArns) {
 		if last == "--" {
 			printWithExplain(Policy, TextPolicy)
+			printWithExplain(PolicyArns, TextPolicyArns)
 		} else if last != "-" {
 			printWithExplain("--policy", TextPolicy)
+			printWithExplain("--policy-arns", TextPolicyArns)
 		}
 	}
 	if !flagSet.Contains(SessionName) {

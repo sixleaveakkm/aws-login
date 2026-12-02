@@ -8,6 +8,7 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+	ststypes "github.com/aws/aws-sdk-go-v2/service/sts/types"
 )
 
 const (
@@ -37,6 +38,8 @@ type GetAssumeRoleRoleInput struct {
 	Code            string
 	// Policy is an optional session policy document in json
 	Policy string
+	// PolicyArns are optional managed policy arns used as session policies
+	PolicyArns []string
 	// SessionName is the role session name, DefaultSessionName if empty
 	SessionName string
 }
@@ -125,6 +128,9 @@ func (s AWSImpl) GetAssumeRoleSession(input *GetAssumeRoleRoleInput) (*SessionCr
 	}
 	if input.Policy != "" {
 		assumeRoleInput.Policy = &input.Policy
+	}
+	for i := range input.PolicyArns {
+		assumeRoleInput.PolicyArns = append(assumeRoleInput.PolicyArns, ststypes.PolicyDescriptorType{Arn: &input.PolicyArns[i]})
 	}
 	if input.SerialNumber != "" {
 		assumeRoleInput.SerialNumber = &input.SerialNumber
