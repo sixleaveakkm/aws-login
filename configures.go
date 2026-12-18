@@ -25,10 +25,7 @@ const excludeConfigPostfix = "_no_mfa"
 const configFile_ = "config"
 const credentialsFile_ = "credentials"
 
-const debugAwsFolderPath = "./test_resource/"
-
 var awsFoldPath string
-var debugging bool
 
 type SessionCredential struct {
 	AccessKey    string `ini:"aws_access_key_id,omitempty"`
@@ -176,14 +173,7 @@ func (c *Config) saveConfig(conf *ConfigData, profile string, configFile string)
 		os.Exit(1)
 	}
 
-	originalPath := awsFoldPath
-	if debugging {
-		awsFoldPath = "./test_resource/output/"
-	}
 	_ = c.Conf.SaveTo(filepath.Join(awsFoldPath, configFile))
-	if debugging {
-		awsFoldPath = originalPath
-	}
 }
 
 // loadSection loads profile file in order
@@ -228,14 +218,7 @@ func (c *Config) saveCredential(cred *SessionCredential, profile string, credFil
 		os.Exit(1)
 	}
 
-	originalPath := awsFoldPath
-	if debugging {
-		awsFoldPath = "./test_resource/output/"
-	}
 	_ = c.Cred.SaveTo(filepath.Join(awsFoldPath, credFile))
-	if debugging {
-		awsFoldPath = originalPath
-	}
 }
 
 // setAWSFolderDefault set aws configure files' default folder

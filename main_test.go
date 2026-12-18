@@ -14,97 +14,89 @@ import (
 	"gopkg.in/ini.v1"
 )
 
-func setAWSFolderTest() {
-	awsFoldPath = "./test_resource"
-}
-
 func TestMain(m *testing.M) {
 	ini.PrettyEqual = true
 	ini.PrettyFormat = false
-	debugging = true
-	setAWSFolderTest()
-	os.Exit(m.Run())
+	// init points at the real ~/.aws, keep tests that skip useTempAWSFolder away from it
+	dir, err := os.MkdirTemp("", "aws-login-test")
+	if err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+	awsFoldPath = dir
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
 }
 
 func TestConfigMFA(t *testing.T) {
-	// test config mfa success
-	args := []string{"aws-login", "config", "mfa", "-p", "user-profile", "-n", "arn"}
-	executor(args)
-	outConfig := NewConfig(filepath.Join(debugAwsFolderPath, "output"))
-	fmt.Println(outConfig.Conf.Section("user-profile").Key("mfa_serial").String())
-	assert.Equal(t, "arn", outConfig.Conf.Section("user-profile").Key("mfa_serial").String())
-	assert.Equal(t, "43200", outConfig.Conf.Section("user-profile").Key("duration").String())
-	assert.Equal(t, "DEFAULT_KEY_ID", outConfig.Cred.Section("user-profile_no_mfa").Key("aws_access_key_id").String())
+	dir := useTempAWSFolder(t)
 
-	// test config mfa override
-	args = []string{"aws-login", "config", "mfa", "-p", "profile-exist", "-n", "arn:another", "-t", "30000"}
-	executor(args)
-	outConfig = NewConfig(filepath.Join(debugAwsFolderPath, "output"))
-	assert.Equal(t, "arn:another", outConfig.Conf.Section("profile-exist").Key("mfa_serial").String())
-	assert.Equal(t, "30000", outConfig.Conf.Section("profile-exist").Key("duration").String())
+	executor([]string{"aws-login", "config", "mfa", "-p", "test-plain", "-n", "arn"})
+	out := NewConfig(dir)
+	section := out.Conf.Section("profile test-plain")
+	assert.Equal(t, "arn", section.Key("mfa_serial").String())
+	assert.Equal(t, "43200", section.Key("duration").String())
+	assert.Equal(t, "us-east-1", section.Key("region").String())
+	assert.Equal(t, "PLAIN_KEY_ID", out.Cred.Section("test-plain_no_mfa").Key("aws_access_key_id").String())
+
+	executor([]string{"aws-login", "config", "mfa", "-p", "test-mfa", "-n", "arn:another", "-t", "30000"})
+	out = NewConfig(dir)
+	section = out.Conf.Section("profile test-mfa")
+	assert.Equal(t, "arn:another", section.Key("mfa_serial").String())
+	assert.Equal(t, "30000", section.Key("duration").String())
 }
 
 func TestMFALogin(t *testing.T) {
+	dir := useTempAWSFolder(t)
 	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
+	t.Cleanup(ctrl.Finish)
 	m := NewMockAWS(ctrl)
-	m.EXPECT().GetMFASession(gomock.Any()).Return(&SessionCredential{
-		AccessKey:    "MFA_KEY_ID",
-		SecretKey:    "MFA_SECRET",
-		SessionToken: "MFA_SESSION_TOKEN",
-	}, nil)
+	m.EXPECT().GetMFASession(gomock.Any()).DoAndReturn(func(input *GetMFASessionInput) (*SessionCredential, error) {
+		assert.Equal(t, "test-mfa_no_mfa", input.Profile)
+		assert.Equal(t, "arn:mfa", input.SerialNumber)
+		assert.Equal(t, "123456", input.Code)
+		return &SessionCredential{
+			AccessKey:    "MFA_KEY_ID",
+			SecretKey:    "MFA_SECRET",
+			SessionToken: "MFA_SESSION_TOKEN",
+		}, nil
+	})
 	aws = m
 
-	stdin = strings.NewReader("123456\n")
-	args := []string{"aws-login", "-p", "dummy", "-d"}
-	executor(args)
-	outConfig := NewConfig(filepath.Join(debugAwsFolderPath, "output"))
-	assert.Equal(t, "MFA_KEY_ID",
-		outConfig.Cred.Section("dummy").Key("aws_access_key_id").String())
-	assert.Equal(t, "MFA_SESSION_TOKEN",
-		outConfig.Cred.Section("dummy").Key("aws_session_token").String())
+	executor([]string{"aws-login", "-p", "test-mfa", "-d"})
 
-	assert.Equal(t, "MFA_KEY_ID",
-		outConfig.Cred.Section("default").Key("aws_access_key_id").String())
-	assert.Equal(t, "MFA_SESSION_TOKEN",
-		outConfig.Cred.Section("default").Key("aws_session_token").String())
+	out := NewConfig(dir)
+	for _, profile := range []string{"test-mfa", "default"} {
+		assert.Equal(t, "MFA_KEY_ID", out.Cred.Section(profile).Key("aws_access_key_id").String())
+		assert.Equal(t, "MFA_SESSION_TOKEN", out.Cred.Section(profile).Key("aws_session_token").String())
+	}
+	assert.Equal(t, "ORIGIN_KEY_ID", out.Cred.Section("test-mfa_no_mfa").Key("aws_access_key_id").String())
 }
 
 func TestConfigRole(t *testing.T) {
-	// test config mfa success
-	args := []string{"aws-login", "config", "role", "-p", "user-role", "-s", "user-profile", "-n", "arn", "-r", "arn:dummy-role"}
-	executor(args)
-	outConfig := NewConfig(filepath.Join(debugAwsFolderPath, "output"))
-	assert.Equal(t, "arn", outConfig.Conf.Section("user-role").Key("mfa_serial").String())
-	assert.Equal(t, "43200", outConfig.Conf.Section("user-role").Key("duration").String())
-	assert.Equal(t, "arn:dummy-role", outConfig.Conf.Section("user-role").Key("role_arn").String())
-	assert.Equal(t, "arn", outConfig.Conf.Section("user-role").Key("mfa_serial").String())
+	dir := useTempAWSFolder(t)
+
+	executor([]string{"aws-login", "config", "role", "-p", "new-role", "-s", "test-mfa", "-n", "arn", "-r", "arn:dummy-role"})
+
+	section := NewConfig(dir).Conf.Section("profile new-role")
+	assert.Equal(t, "arn", section.Key("mfa_serial").String())
+	assert.Equal(t, "43200", section.Key("duration").String())
+	assert.Equal(t, "test-mfa", section.Key("c_source_profile").String())
+	assert.Equal(t, "arn:dummy-role", section.Key("c_role_arn").String())
 }
 
 func TestRoleLogin(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-	m := NewMockAWS(ctrl)
-	m.EXPECT().GetAssumeRoleSession(gomock.Any()).Return(&SessionCredential{
-		AccessKey:    "MFA_KEY_ID",
-		SecretKey:    "MFA_SECRET",
-		SessionToken: "MFA_SESSION_TOKEN",
-	}, nil)
-	aws = m
+	dir := useTempAWSFolder(t)
+	expectRoleLogin(t, "", DefaultSessionName)
 
-	stdin = strings.NewReader("123456\n")
-	args := []string{"aws-login", "-p", "user-role-2", "-d"}
-	executor(args)
-	outConfig := NewConfig(filepath.Join(debugAwsFolderPath, "output"))
-	assert.Equal(t, "MFA_KEY_ID",
-		outConfig.Cred.Section("user-role-2").Key("aws_access_key_id").String())
-	assert.Equal(t, "MFA_SESSION_TOKEN",
-		outConfig.Cred.Section("user-role-2").Key("aws_session_token").String())
+	executor([]string{"aws-login", "-p", "test-role", "-d"})
 
-	assert.Equal(t, "MFA_KEY_ID",
-		outConfig.Cred.Section("default").Key("aws_access_key_id").String())
-	assert.Equal(t, "MFA_SESSION_TOKEN",
-		outConfig.Cred.Section("default").Key("aws_session_token").String())
+	out := NewConfig(dir)
+	for _, profile := range []string{"test-role", "default"} {
+		assert.Equal(t, "ROLE_KEY_ID", out.Cred.Section(profile).Key("aws_access_key_id").String())
+		assert.Equal(t, "ROLE_SESSION_TOKEN", out.Cred.Section(profile).Key("aws_session_token").String())
+	}
 }
 
 func Test_isSixDigit(t *testing.T) {
@@ -158,10 +150,13 @@ func Test_isSixDigit(t *testing.T) {
 	}
 }
 
-// useTempAWSFolder points the aws folder to a temp folder holding a mfa profile and a role profile
+// useTempAWSFolder points the aws folder to a temp folder holding a plain profile, a mfa profile and a role profile
 func useTempAWSFolder(t *testing.T) string {
 	dir := t.TempDir()
-	conf := `[profile test-mfa]
+	conf := `[profile test-plain]
+region = us-east-1
+
+[profile test-mfa]
 mfa_serial = arn:mfa
 duration = 43200
 
@@ -171,7 +166,11 @@ duration = 3600
 c_source_profile = test-mfa
 c_role_arn = arn:aws:iam::123456789012:role/dummy
 `
-	cred := `[test-mfa_no_mfa]
+	cred := `[test-plain]
+aws_access_key_id = PLAIN_KEY_ID
+aws_secret_access_key = PLAIN_SECRET
+
+[test-mfa_no_mfa]
 aws_access_key_id = ORIGIN_KEY_ID
 aws_secret_access_key = ORIGIN_SECRET
 
@@ -183,11 +182,11 @@ aws_session_token = SESSION_TOKEN
 	assert.NoError(t, os.WriteFile(filepath.Join(dir, configFile_), []byte(conf), 0600))
 	assert.NoError(t, os.WriteFile(filepath.Join(dir, credentialsFile_), []byte(cred), 0600))
 
-	oldPath, oldDebugging, oldIn, oldOut := awsFoldPath, debugging, stdin, stdout
-	awsFoldPath, debugging = dir, false
+	oldPath, oldIn, oldOut := awsFoldPath, stdin, stdout
+	awsFoldPath = dir
 	stdin = strings.NewReader("123456\n")
 	t.Cleanup(func() {
-		awsFoldPath, debugging, stdin, stdout = oldPath, oldDebugging, oldIn, oldOut
+		awsFoldPath, stdin, stdout = oldPath, oldIn, oldOut
 	})
 	return dir
 }
@@ -358,4 +357,25 @@ func TestParsePolicyArns(t *testing.T) {
 	}
 	_, err = parsePolicyArns(tooMany)
 	assert.ErrorContains(t, err, "at most 10")
+}
+
+func TestCompletionArgs(t *testing.T) {
+	const flag = "--generate-bash-completion"
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"bare double dash", []string{"aws-login", "--", flag}, []string{"aws-login", flag}},
+		{"double dash in sub-command", []string{"aws-login", "config", "mfa", "--", flag}, []string{"aws-login", "config", "mfa", flag}},
+		{"single dash", []string{"aws-login", "-", flag}, []string{"aws-login", "-", flag}},
+		{"no partial flag", []string{"aws-login", flag}, []string{"aws-login", flag}},
+		{"double dash without completion", []string{"aws-login", "--"}, []string{"aws-login", "--"}},
+		{"earlier double dash", []string{"aws-login", "--", "x", flag}, []string{"aws-login", "--", "x", flag}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, completionArgs(tt.args))
+		})
+	}
 }

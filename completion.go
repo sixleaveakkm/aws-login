@@ -52,6 +52,18 @@ func getLastArgument(level int) string {
 	return args[l-1]
 }
 
+// completionArgs drops a bare "--" typed right before the completion flag,
+// since urfave/cli disables completion when the arguments contain "--".
+func completionArgs(args []string) []string {
+	l := len(args)
+	if l < 2 || args[l-1] != "--generate-bash-completion" || args[l-2] != "--" {
+		return args
+	}
+	out := make([]string, 0, l-1)
+	out = append(out, args[:l-2]...)
+	return append(out, args[l-1])
+}
+
 // printWithExplain makes input into value explain pair.
 // It will print following prompt results when completion:
 //

@@ -101,7 +101,7 @@ func executor(args []string) {
 			},
 		},
 	}
-	err := app.Run(args)
+	err := app.Run(completionArgs(args))
 	if err != nil {
 		log.Fatal(err)
 	}
